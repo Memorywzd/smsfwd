@@ -1,0 +1,17 @@
+# Build outputs
+smsfwd/build/
+*.o
+*.a
+*.exe
+*.pdb
+*.debug
+
+# Local device configs containing real passwords / API tokens
+smsfwd.conf
+*.local.conf
+
+# Python / editor caches
+__pycache__/
+*.pyc
+.vscode/
+.idea/
