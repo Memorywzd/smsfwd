@@ -608,6 +608,60 @@ void test_rate_limit_and_late_fragment() {
     CHECK(pipe.pending_count() == 0);
 }
 
+// 10. Pipeline health queries used by LedController (no activity flash during normal debounce!)
+void test_health_queries_for_led() {
+    auto cfg = make_test_cfg();
+    MockModem modem;
+    MockNotifier tg("Telegram"), qq("QQ");
+    smsfwd::SmsPipeline pipe(cfg, modem, &tg, &qq, nullptr);
+
+    pipe.init_modem(1000);
+    CHECK(!pipe.all_enabled_channels_faulted());
+    CHECK(!pipe.has_channel_degradation(1000));
+
+    // Normal incoming SMS in 3s debounce MUST NOT report degradation (no green activity flash)
+    modem.inbox.push_back({"960", "10010", "2026-12-21 16:00:00", "1", "normal", 24});
+    pipe.tick(1000, true);
+    CHECK(pipe.pending_count() == 1);
+    CHECK(!pipe.has_channel_degradation(2000));
+
+    // Once delivered normally (after 5s debounce), remains completely healthy
+    pipe.tick(6000, true);
+    CHECK(pipe.pending_count() == 0);
+    CHECK(!pipe.has_channel_degradation(6000));
+
+    // Retryable failure on QQ -> has_channel_degradation() becomes true, all_faulted stays false
+    qq.default_outcome = {smsfwd::SendStatus::Retryable, 503, 0, smsfwd::FixedStr<128>("503")};
+    modem.inbox.push_back({"961", "10010", "2026-12-21 16:01:00", "1", "retry-me", 32});
+    pipe.tick(25000, true);
+    pipe.tick(30000, true);  // TG succeeds, QQ retries
+    CHECK(pipe.has_channel_degradation(30000));
+    CHECK(!pipe.all_enabled_channels_faulted());
+
+    // QQ recovers -> degradation clears
+    qq.default_outcome = {smsfwd::SendStatus::Ok, 200, 0, {}};
+    pipe.tick(40000, true);
+    CHECK(pipe.pending_count() == 0);
+    CHECK(!pipe.has_channel_degradation(40000));
+
+    // Single-channel permanent failure -> partial degradation (SolidOn), NOT all_faulted
+    tg.default_outcome = {smsfwd::SendStatus::PermanentFail, 401, 0, smsfwd::FixedStr<128>("401")};
+    modem.inbox.push_back({"962", "10010", "2026-12-21 16:02:00", "1", "partial", 28});
+    pipe.tick(60000, true);
+    pipe.tick(65000, true);
+    CHECK(pipe.tg_faulted());
+    CHECK(!pipe.qq_faulted());
+    CHECK(pipe.has_channel_degradation(65000));
+    CHECK(!pipe.all_enabled_channels_faulted());
+
+    // Second channel also permanently fails -> all_enabled_channels_faulted (FastBlink!)
+    qq.default_outcome = {smsfwd::SendStatus::PermanentFail, 403, 0, smsfwd::FixedStr<128>("403")};
+    modem.inbox.push_back({"963", "10010", "2026-12-21 16:03:00", "1", "both-bad", 32});
+    pipe.tick(85000, true);
+    pipe.tick(90000, true);
+    CHECK(pipe.all_enabled_channels_faulted());
+}
+
 }  // namespace
 
 int main() {
@@ -622,6 +676,7 @@ int main() {
     test_snapshot_4tuple_cross_restart();
     test_outbox_alert();
     test_rate_limit_and_late_fragment();
+    test_health_queries_for_led();
 
     if (g_fails == 0) {
         std::printf("test_pipeline: ALL PASSED\n");

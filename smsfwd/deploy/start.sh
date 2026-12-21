@@ -28,6 +28,18 @@ write_status() {
     echo "$1" > "$BOOT_STATUS"
 }
 
+set_led_fault() {
+    # Fast-blink green wifi_led (100ms/100ms = 5Hz) on crash-loop or missing binary/conf.
+    # Pure RAM sysfs write; NEVER touches factory cellular LEDs (modem_b_led / modem_r_led).
+    if [ -d /sys/class/leds/wifi_led ]; then
+        echo none > /sys/class/leds/wifi_led/trigger 2>/dev/null
+        echo 1 > /sys/class/leds/wifi_led/brightness 2>/dev/null
+        echo timer > /sys/class/leds/wifi_led/trigger 2>/dev/null
+        echo 100 > /sys/class/leds/wifi_led/delay_on 2>/dev/null
+        echo 100 > /sys/class/leds/wifi_led/delay_off 2>/dev/null
+    fi
+}
+
 # Prevent duplicate watchdog wrapper instances
 WRAP_PID_FILE="/tmp/smsfwd_start.pid"
 if [ -f "$WRAP_PID_FILE" ]; then
@@ -54,6 +66,7 @@ while true; do
 
     if [ ! -x "$BIN" ] || [ ! -f "$CONF" ]; then
         write_status "missing_bin_or_conf"
+        set_led_fault
         sleep 30
         continue
     fi
@@ -84,6 +97,7 @@ while true; do
     fi
 
     write_status "exited rc=$RC dur=${DUR}s retry_in=${BACKOFF_SEC}s"
+    set_led_fault
     sleep "$BACKOFF_SEC"
 
     if [ "$BACKOFF_SEC" -eq 5 ]; then

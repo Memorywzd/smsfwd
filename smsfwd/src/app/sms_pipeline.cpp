@@ -70,6 +70,38 @@ const PendingSmsItem* SmsPipeline::find_pending_by_id(std::string_view id) const
     return (idx >= 0) ? &slot_at(static_cast<size_t>(idx)) : nullptr;
 }
 
+bool SmsPipeline::all_enabled_channels_faulted() const {
+    bool tg_en = is_channel_enabled(true);
+    bool qq_en = is_channel_enabled(false);
+    if (!tg_en && !qq_en) return true;
+    return (!tg_en || tg_ch_.faulted) && (!qq_en || qq_ch_.faulted);
+}
+
+bool SmsPipeline::has_channel_degradation(uint64_t now_ms) const {
+    if (is_channel_enabled(true) && (tg_ch_.faulted || now_ms < tg_ch_.paused_until_ms)) {
+        return true;
+    }
+    if (is_channel_enabled(false) && (qq_ch_.faulted || now_ms < qq_ch_.paused_until_ms)) {
+        return true;
+    }
+    for (size_t i = 0; i < kMaxPendingSms; ++i) {
+        if (!slot_active_[i]) continue;
+        const PendingSmsItem& it = slot_at(i);
+        if (it.tg_state == ChannelState::Pending &&
+            (it.tg_retries > 0 || it.tg_first_fail_ms > 0)) {
+            return true;
+        }
+        if (it.qq_state == ChannelState::Pending &&
+            (it.qq_retries > 0 || it.qq_first_fail_ms > 0)) {
+            return true;
+        }
+        if (it.mark_read_retries > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int SmsPipeline::find_slot_by_id(std::string_view id) const {
     for (size_t i = 0; i < kMaxPendingSms; ++i) {
         if (slot_active_[i] && slot_at(i).sms.id.view() == id) {

@@ -84,6 +84,8 @@ public:
     const PendingSmsItem* find_pending_by_id(std::string_view id) const;
     bool tg_faulted() const { return tg_ch_.faulted; }
     bool qq_faulted() const { return qq_ch_.faulted; }
+    bool all_enabled_channels_faulted() const;
+    bool has_channel_degradation(uint64_t now_ms) const;
 
 private:
     struct ChannelRuntime {

@@ -6,6 +6,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "app/led_controller.hpp"
 #include "app/sms_pipeline.hpp"
 #include "core/config.hpp"
 #include "core/logger.hpp"
@@ -151,6 +152,22 @@ void sleep_interruptible_1s() {
     }
 }
 
+void sync_status_led(smsfwd::LedController& led,
+                     const smsfwd::WifiManager& wifi,
+                     const smsfwd::SmsPipeline& pipeline,
+                     uint64_t now_ms,
+                     bool force_verify = false) {
+    smsfwd::LedHealthInput in{};
+    in.wifi_online = wifi.is_online();
+    in.wifi_hw_missing = wifi.hw_missing();
+    in.wifi_upstream_degraded = wifi.upstream_degraded();
+    in.auth_failed = (pipeline.auth_state() == smsfwd::AuthState::AuthFailed);
+    in.auth_locked_waiting = (pipeline.auth_state() == smsfwd::AuthState::LockedWaiting);
+    in.all_channels_faulted = pipeline.all_enabled_channels_faulted();
+    in.any_channel_degraded = pipeline.has_channel_degradation(now_ms);
+    led.sync(smsfwd::compute_led_mode(in), now_ms, force_verify);
+}
+
 void print_usage(const char* argv0) {
     std::fprintf(stderr,
                  "Usage: %s [-c <config_path>] [--foreground] [--debug] [--check-config]\n",
@@ -232,6 +249,7 @@ int main(int argc, char** argv) {
     smsfwd::Logger::instance().set_utc_time_fn(logger_utc_time);
 
     smsfwd::WifiManager wifi(cfg);
+    smsfwd::LedController led;
     smsfwd::GoAheadModem modem(cfg, http);
     smsfwd::TelegramNotifier tg(cfg, http, sntp);
     smsfwd::QqNotifier qq(cfg, http, sntp);
@@ -249,10 +267,12 @@ int main(int argc, char** argv) {
     // ---- Step 2: Local GoAhead login & cellular zero-cost check BEFORE any Wi-Fi/WAN action ----
     kick_watchdog();
     pipeline.init_modem(smsfwd::monotonic_ms());
+    sync_status_led(led, wifi, pipeline, smsfwd::monotonic_ms());
     kick_watchdog();
 
     // ---- Step 3 & Step 4: Orphan wpa cleanup, hostapd DISABLED confirm, STA + static IP/route ----
     bool wifi_ready = wifi.init_and_connect(kick_watchdog);
+    sync_status_led(led, wifi, pipeline, smsfwd::monotonic_ms(), /*force_verify=*/true);
     kick_watchdog();
 
     // ---- Step 5: SNTP sync, state snapshot recovery, boot/auth-fault notification ----
@@ -269,6 +289,7 @@ int main(int argc, char** argv) {
         pipeline.send_boot_notification(smsfwd::monotonic_ms());
         boot_notified = true;
     }
+    sync_status_led(led, wifi, pipeline, smsfwd::monotonic_ms());
 
     // ---- Single-threaded 1s event main loop ----
     while (!g_stop) {
@@ -292,7 +313,9 @@ int main(int argc, char** argv) {
             kick_watchdog();
         }
 
-        pipeline.tick(smsfwd::monotonic_ms(), wifi.is_online());
+        uint64_t post_tick = smsfwd::monotonic_ms();
+        pipeline.tick(post_tick, wifi.is_online());
+        sync_status_led(led, wifi, pipeline, post_tick, wr.forbidden_zone_recovered);
         sleep_interruptible_1s();
     }
 

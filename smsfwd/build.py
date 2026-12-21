@@ -363,6 +363,7 @@ def build_arm(zig: str, bear_dir: str):
         os.path.join(SRC_DIR, "modem", "goahead_modem.cpp"),
         os.path.join(SRC_DIR, "notify", "telegram_notifier.cpp"),
         os.path.join(SRC_DIR, "notify", "qq_notifier.cpp"),
+        os.path.join(SRC_DIR, "app", "led_controller.cpp"),
         os.path.join(SRC_DIR, "app", "sms_pipeline.cpp"),
         os.path.join(SRC_DIR, "app", "main.cpp"),
     ]
@@ -465,6 +466,14 @@ def build_and_run_host_tests(zig: str, bear_dir: str):
                 os.path.join(SRC_DIR, "core", "logger.cpp"),
                 os.path.join(SRC_DIR, "core", "state_file.cpp"),
                 os.path.join(SRC_DIR, "app", "sms_pipeline.cpp"),
+            ],
+        ),
+        (
+            "test_led",
+            [
+                os.path.join(TEST_DIR, "test_led.cpp"),
+                os.path.join(SRC_DIR, "core", "logger.cpp"),
+                os.path.join(SRC_DIR, "app", "led_controller.cpp"),
             ],
         ),
     ]
