@@ -57,8 +57,8 @@ private:
     TrustAnchorStore anchors_;
     br_ssl_client_context sc_{};
     br_x509_minimal_context xc_{};
-    unsigned char tls_iobuf_[BR_SSL_BUFSIZE_BIDI]{};
-    char raw_buf_[kHttpRespMaxBytes + 1]{};
+    unsigned char tls_iobuf_[BR_SSL_BUFSIZE_BIDI];
+    char raw_buf_[kHttpRespMaxBytes + 1];
 };
 
 }  // namespace smsfwd

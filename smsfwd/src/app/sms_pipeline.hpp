@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <new>
+#include <type_traits>
 
 #include "core/config.hpp"
 #include "core/fixed_str.hpp"
@@ -118,6 +120,12 @@ private:
     ChannelRuntime& get_channel_rt(bool is_tg);
     int find_slot_by_id(std::string_view id) const;
     int find_free_slot() const;
+    PendingSmsItem& slot_at(size_t idx) {
+        return *reinterpret_cast<PendingSmsItem*>(queue_raw_[idx]);
+    }
+    const PendingSmsItem& slot_at(size_t idx) const {
+        return *reinterpret_cast<const PendingSmsItem*>(queue_raw_[idx]);
+    }
     uint64_t compute_retry_delay_ms(uint8_t retries, uint64_t first_fail_ms, uint64_t now_ms) const;
 
     const Config& cfg_;
@@ -148,7 +156,12 @@ private:
     ChannelRuntime qq_ch_{};
 
     StateSnapshot loaded_snapshot_{};
-    std::array<PendingSmsItem, kMaxPendingSms> queue_{};
+    bool slot_active_[kMaxPendingSms]{};
+    // Untouched slots stay in zero-page .bss (saves ~64 KB physical VmRSS under normal load).
+    alignas(PendingSmsItem) unsigned char queue_raw_[kMaxPendingSms][sizeof(PendingSmsItem)];
 };
+
+static_assert(std::is_trivially_destructible_v<PendingSmsItem>,
+              "PendingSmsItem must remain trivially destructible");
 
 }  // namespace smsfwd

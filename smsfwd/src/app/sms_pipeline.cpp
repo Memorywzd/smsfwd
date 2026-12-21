@@ -59,20 +59,20 @@ SmsPipeline::ChannelRuntime& SmsPipeline::get_channel_rt(bool is_tg) {
 
 size_t SmsPipeline::pending_count() const {
     size_t c = 0;
-    for (const auto& item : queue_) {
-        if (item.active) ++c;
+    for (size_t i = 0; i < kMaxPendingSms; ++i) {
+        if (slot_active_[i]) ++c;
     }
     return c;
 }
 
 const PendingSmsItem* SmsPipeline::find_pending_by_id(std::string_view id) const {
     int idx = find_slot_by_id(id);
-    return (idx >= 0) ? &queue_[static_cast<size_t>(idx)] : nullptr;
+    return (idx >= 0) ? &slot_at(static_cast<size_t>(idx)) : nullptr;
 }
 
 int SmsPipeline::find_slot_by_id(std::string_view id) const {
-    for (size_t i = 0; i < queue_.size(); ++i) {
-        if (queue_[i].active && queue_[i].sms.id.view() == id) {
+    for (size_t i = 0; i < kMaxPendingSms; ++i) {
+        if (slot_active_[i] && slot_at(i).sms.id.view() == id) {
             return static_cast<int>(i);
         }
     }
@@ -80,8 +80,8 @@ int SmsPipeline::find_slot_by_id(std::string_view id) const {
 }
 
 int SmsPipeline::find_free_slot() const {
-    for (size_t i = 0; i < queue_.size(); ++i) {
-        if (!queue_[i].active) return static_cast<int>(i);
+    for (size_t i = 0; i < kMaxPendingSms; ++i) {
+        if (!slot_active_[i]) return static_cast<int>(i);
     }
     return -1;
 }
@@ -100,8 +100,9 @@ uint64_t SmsPipeline::compute_retry_delay_ms(uint8_t retries, uint64_t first_fai
 void SmsPipeline::persist_state() {
     if (state_path_.empty()) return;
     StateSnapshot snap;
-    for (const auto& item : queue_) {
-        if (!item.active || snap.count >= snap.entries.size()) continue;
+    for (size_t i = 0; i < kMaxPendingSms; ++i) {
+        if (!slot_active_[i] || snap.count >= snap.entries.size()) continue;
+        const PendingSmsItem& item = slot_at(i);
         StateEntry& e = snap.entries[snap.count++];
         e.id = item.sms.id;
         e.number = item.sms.number;
@@ -364,8 +365,9 @@ void SmsPipeline::send_boot_notification(uint64_t now_ms) {
 
 void SmsPipeline::on_network_recovered(uint64_t now_ms, uint64_t offline_duration_sec) {
     // Allow immediate flush of pending retry queue (still paced by send_min_interval_ms)
-    for (auto& item : queue_) {
-        if (!item.active) continue;
+    for (size_t i = 0; i < kMaxPendingSms; ++i) {
+        if (!slot_active_[i]) continue;
+        PendingSmsItem& item = slot_at(i);
         if (item.tg_state == ChannelState::Pending) item.tg_next_retry_ms = now_ms;
         if (item.qq_state == ChannelState::Pending) item.qq_next_retry_ms = now_ms;
     }
@@ -427,7 +429,7 @@ void SmsPipeline::ingest_unread_sms(const SmsMessage& msg, uint64_t now_ms) {
     // Primary key in memory queue is strictly `id` (Design §4.4 & S1)
     int idx = find_slot_by_id(msg.id.view());
     if (idx >= 0) {
-        PendingSmsItem& item = queue_[static_cast<size_t>(idx)];
+        PendingSmsItem& item = slot_at(static_cast<size_t>(idx));
         if (cur_len > item.content_len) {
             log_info("pipe", "SMS id=%s content grew (%u -> %u), extending debounce",
                      msg.id.c_str(), static_cast<unsigned>(item.content_len),
@@ -465,8 +467,9 @@ void SmsPipeline::ingest_unread_sms(const SmsMessage& msg, uint64_t now_ms) {
         return;  // Queue full (32 items); remaining unread SMS stay unread for next rounds
     }
 
-    PendingSmsItem& item = queue_[static_cast<size_t>(free_idx)];
-    item = PendingSmsItem{};
+    size_t ufree = static_cast<size_t>(free_idx);
+    slot_active_[ufree] = true;
+    PendingSmsItem& item = *new (queue_raw_[ufree]) PendingSmsItem();
     item.active = true;
     item.sms = msg;
     item.content_len = cur_len;
@@ -523,7 +526,7 @@ void SmsPipeline::poll_unread_sms(uint64_t now_ms) {
         if (!m.tag.empty() && m.tag != "1") return true;
         ++ctx->returned;
         int idx = ctx->self->find_slot_by_id(m.id.view());
-        if (idx < 0 || !ctx->self->queue_[static_cast<size_t>(idx)].debounce_done) {
+        if (idx < 0 || !ctx->self->slot_at(static_cast<size_t>(idx)).debounce_done) {
             ctx->all_shadowed = false;
         }
         ctx->self->ingest_unread_sms(m, ctx->now_ms);
@@ -638,13 +641,13 @@ void SmsPipeline::process_queue(uint64_t now_ms, bool network_online) {
     // Collect active indices sorted by ascending numeric id
     size_t order[kMaxPendingSms];
     size_t cnt = 0;
-    for (size_t i = 0; i < queue_.size(); ++i) {
-        if (queue_[i].active) order[cnt++] = i;
+    for (size_t i = 0; i < kMaxPendingSms; ++i) {
+        if (slot_active_[i]) order[cnt++] = i;
     }
     for (size_t i = 0; i < cnt; ++i) {
         for (size_t j = i + 1; j < cnt; ++j) {
-            int64_t a = parse_id_num(queue_[order[i]].sms.id.view());
-            int64_t b = parse_id_num(queue_[order[j]].sms.id.view());
+            int64_t a = parse_id_num(slot_at(order[i]).sms.id.view());
+            int64_t b = parse_id_num(slot_at(order[j]).sms.id.view());
             if (b >= 0 && (a < 0 || b < a)) {
                 size_t tmp = order[i];
                 order[i] = order[j];
@@ -657,8 +660,9 @@ void SmsPipeline::process_queue(uint64_t now_ms, bool network_online) {
     uint64_t debounce_max_ms = static_cast<uint64_t>(cfg_.sms_debounce_max_sec) * 1000ULL;
 
     for (size_t k = 0; k < cnt; ++k) {
-        PendingSmsItem& item = queue_[order[k]];
-        if (!item.active) continue;
+        size_t sidx = order[k];
+        if (!slot_active_[sidx]) continue;
+        PendingSmsItem& item = slot_at(sidx);
 
         // 1. Debounce stage
         if (!item.debounce_done) {
@@ -694,6 +698,7 @@ void SmsPipeline::process_queue(uint64_t now_ms, bool network_online) {
                 log_info("pipe", "SMS id=%s completed remaining retries after forced mark-read",
                          item.sms.id.c_str());
                 item.active = false;
+                slot_active_[sidx] = false;
                 persist_state();
                 continue;
             }
@@ -706,6 +711,7 @@ void SmsPipeline::process_queue(uint64_t now_ms, bool network_online) {
             if (modem_.mark_sms_read(item.sms.id.view(), auth_exp)) {
                 log_info("pipe", "SMS id=%s marked read", item.sms.id.c_str());
                 item.active = false;
+                slot_active_[sidx] = false;
                 persist_state();
                 run_cleanup_check(now_ms, network_online);
             } else {
@@ -793,9 +799,10 @@ void SmsPipeline::run_cleanup_check(uint64_t now_ms, bool network_online) {
         // Pick earliest pending SMS with !marked_read and at least one channel DONE.
         int best_idx = -1;
         int64_t best_id_num = -1;
-        for (size_t i = 0; i < queue_.size(); ++i) {
-            const PendingSmsItem& it = queue_[i];
-            if (!it.active || it.marked_read) continue;
+        for (size_t i = 0; i < kMaxPendingSms; ++i) {
+            if (!slot_active_[i]) continue;
+            const PendingSmsItem& it = slot_at(i);
+            if (it.marked_read) continue;
             bool has_done = (it.tg_state == ChannelState::Done) ||
                             (it.qq_state == ChannelState::Done);
             if (!has_done) continue;
@@ -813,7 +820,7 @@ void SmsPipeline::run_cleanup_check(uint64_t now_ms, bool network_online) {
             break;
         }
 
-        PendingSmsItem& chosen = queue_[static_cast<size_t>(best_idx)];
+        PendingSmsItem& chosen = slot_at(static_cast<size_t>(best_idx));
         if (!modem_.mark_sms_read(chosen.sms.id.view(), auth_exp)) {
             if (auth_exp) on_auth_expired(now_ms);
             break;
@@ -914,8 +921,8 @@ void SmsPipeline::tick(uint64_t now_ms, bool network_online) {
 
         // Also poll every tick if any active item is still in Debouncing so we catch growing length promptly
         bool any_debouncing = false;
-        for (const auto& item : queue_) {
-            if (item.active && !item.debounce_done) {
+        for (size_t i = 0; i < kMaxPendingSms; ++i) {
+            if (slot_active_[i] && !slot_at(i).debounce_done) {
                 any_debouncing = true;
                 break;
             }
