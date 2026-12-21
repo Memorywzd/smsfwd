@@ -39,6 +39,7 @@ constexpr uint32_t kHostapdDisableWaitSec = 3;
 constexpr uint32_t kWpaConnectTimeoutSec = 20;
 constexpr uint64_t kPatrolIntervalMs = 15000ULL;
 constexpr uint64_t kProbeIntervalMs = 60000ULL;
+constexpr uint64_t kDegradedProbeIntervalMs = 30000ULL;
 
 constexpr uint32_t kReconnectBackoffSec[3] = {5, 15, 30};
 
@@ -326,6 +327,24 @@ void WifiManager::stop_wpa_supplicant(WatchdogFn kick_wd) {
     cleanup_orphan_wpa(kick_wd);
 }
 
+void WifiManager::sync_webui_ap_closed(WatchdogFn kick_wd) {
+    // Sync RAM NV wifi_cur_state=0 so WebUI shows AP closed and goahead blocks accidental
+    // WebUI AP-off IPC (which would power off GPIO 85). NEVER calls `nv save` (zero flash writes).
+    const char* nv_bin = find_tool("/bin/nv", "/sbin/nv");
+    if (::access(nv_bin, X_OK) != 0) return;
+    char* argv[] = {
+        const_cast<char*>(nv_bin),
+        const_cast<char*>("set"),
+        const_cast<char*>("wifi_cur_state=0"),
+        nullptr,
+    };
+    if (run_cmd_timeout(nv_bin, argv, 3000, kick_wd)) {
+        log_info("wifi", "synced RAM NV wifi_cur_state=0");
+    } else {
+        log_warn("wifi", "failed to sync RAM NV wifi_cur_state=0");
+    }
+}
+
 bool WifiManager::ensure_hostapd_disabled(uint32_t max_wait_sec, WatchdogFn kick_wd) {
     char state[64] = {};
     bool ready = false;
@@ -340,8 +359,9 @@ bool WifiManager::ensure_hostapd_disabled(uint32_t max_wait_sec, WatchdogFn kick
         }
     }
     if (!ready) {
-        log_error("wifi", "hostapd control socket %s not ready after %us; refusing to start STA",
-                  kHostapdCtrlSock, max_wait_sec);
+        hw_missing_ = (::access("/sys/class/net/wlan0-vxd", F_OK) != 0);
+        log_error("wifi", "hostapd control socket %s not ready after %us (wlan0-vxd_missing=%d); refusing to start STA",
+                  kHostapdCtrlSock, max_wait_sec, hw_missing_ ? 1 : 0);
         return false;
     }
 
@@ -392,6 +412,8 @@ bool WifiManager::ensure_hostapd_disabled(uint32_t max_wait_sec, WatchdogFn kick
     } else {
         log_info("wifi", "hostapd already DISABLED and wlan0 down");
     }
+
+    sync_webui_ap_closed(kick_wd);
     return true;
 }
 
@@ -491,9 +513,11 @@ bool WifiManager::apply_static_ip_and_route(WatchdogFn kick_wd) {
 
 bool WifiManager::start_wpa_and_static_net(WatchdogFn kick_wd) {
     if (::access("/sys/class/net/wlan0-vxd", F_OK) != 0) {
+        hw_missing_ = true;
         log_error("wifi", "wlan0-vxd interface missing (SSV6020C powered off? verify NV sms_wifi_switch=1)");
         return false;
     }
+    hw_missing_ = false;
 
     ::mkdir(kWpaCtrlDir, 0700);
     ::unlink(kWpaCtrlSock);
@@ -616,6 +640,7 @@ bool WifiManager::init_and_connect(WatchdogFn kick_wd) {
     // Step 4: Launch wpa_supplicant & apply static IP/route
     if (start_wpa_and_static_net(kick_wd)) {
         online_ = true;
+        upstream_degraded_ = false;
         was_ever_online_ = true;
         reconnect_attempt_ = 0;
         last_patrol_ms_ = monotonic_ms();
@@ -688,24 +713,32 @@ WifiTickResult WifiManager::tick(uint64_t now_ms, WatchdogFn kick_wd) {
             }
         }
 
-        // 60s (or push-failure-triggered) lightweight DNS reachability probe
-        if (force_probe_ || (now_ms - last_probe_ms_ >= kProbeIntervalMs)) {
+        // 60s (30s while upstream degraded, or push-failure-triggered) lightweight DNS probe
+        uint64_t probe_int = upstream_degraded_ ? kDegradedProbeIntervalMs : kProbeIntervalMs;
+        if (force_probe_ || (now_ms - last_probe_ms_ >= probe_int)) {
             force_probe_ = false;
             last_probe_ms_ = now_ms;
             bool ok = DnsResolver::probe_dns(cfg_.dns_primary.c_str(), kStaIface, 3000);
             if (!ok && !cfg_.dns_secondary.empty()) {
                 ok = DnsResolver::probe_dns(cfg_.dns_secondary.c_str(), kStaIface, 3000);
             }
-            if (!ok) {
+            if (ok) {
+                if (upstream_degraded_) {
+                    log_info("wifi", "upstream DNS reachability restored");
+                    upstream_degraded_ = false;
+                }
+            } else {
                 // Distinguish broken STA/L2 from upstream WAN outage via gateway L3 probe
                 bool gw_ok = probe_gateway_l3(cfg_.static_gateway.c_str(), kStaIface, 2000);
                 if (!gw_ok || !check_wpa_alive_and_completed() ||
                     !check_default_route_sole_iface(kStaIface)) {
+                    upstream_degraded_ = false;
                     stop_wpa_supplicant(kick_wd);
                     enter_offline(gw_ok ? "DNS probe failed with broken STA/route"
                                         : "DNS and gateway L3 probe both failed");
                     return res;
                 }
+                upstream_degraded_ = true;
                 log_warn("wifi", "DNS probe failed while gateway %s reachable (upstream WAN issue)",
                          cfg_.static_gateway.c_str());
             }
@@ -730,6 +763,8 @@ WifiTickResult WifiManager::tick(uint64_t now_ms, WatchdogFn kick_wd) {
     uint64_t after = monotonic_ms();
     if (ok) {
         online_ = true;
+        upstream_degraded_ = false;
+        hw_missing_ = false;
         if (was_ever_online_ && offline_since_ms_ > 0 && after >= offline_since_ms_) {
             res.offline_duration_sec = (after - offline_since_ms_) / 1000ULL;
         }

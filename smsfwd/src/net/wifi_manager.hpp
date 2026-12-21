@@ -40,11 +40,14 @@ public:
     void shutdown();
 
     bool is_online() const { return online_; }
+    bool hw_missing() const { return hw_missing_; }
+    bool upstream_degraded() const { return upstream_degraded_; }
 
 private:
     bool cleanup_orphan_wpa(WatchdogFn kick_wd);
     void stop_wpa_supplicant(WatchdogFn kick_wd);
     bool ensure_hostapd_disabled(uint32_t max_wait_sec, WatchdogFn kick_wd);
+    void sync_webui_ap_closed(WatchdogFn kick_wd);
     bool write_wpa_conf() const;
     bool start_wpa_and_static_net(WatchdogFn kick_wd);
     bool apply_static_ip_and_route(WatchdogFn kick_wd);
@@ -74,6 +77,8 @@ private:
     uint64_t last_patrol_ms_ = 0;
     uint64_t last_probe_ms_ = 0;
     bool force_probe_ = false;
+    bool hw_missing_ = false;
+    bool upstream_degraded_ = false;
 };
 
 }  // namespace smsfwd
