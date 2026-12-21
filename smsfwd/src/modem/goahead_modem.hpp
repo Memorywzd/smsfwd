@@ -18,7 +18,7 @@ public:
     bool get_status(ModemStatus& out, bool& auth_expired) override;
     bool ensure_cellular_disabled(bool& had_deviation, bool& auth_expired) override;
     bool get_sms_capacity(SmsCapacity& out, bool& auth_expired) override;
-    bool list_sms(int tag, int fetch_count, SmsList& out, bool& auth_expired) override;
+    bool list_sms(int tag, int fetch_count, SmsCallback cb, void* ctx, bool& auth_expired) override;
     bool mark_sms_read(std::string_view id, bool& auth_expired) override;
     bool delete_sms(std::string_view id, bool& auth_expired) override;
 

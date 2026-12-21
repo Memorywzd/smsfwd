@@ -18,21 +18,20 @@ constexpr const char* kLocalExtraHeaders =
     "X-Requested-With: XMLHttpRequest\r\n";
 
 struct ParseSmsCtx {
-    SmsList* list;
+    SmsCallback cb;
+    void* user_ctx;
     uint32_t max_content_bytes;
 };
 
 bool parse_one_sms(std::string_view obj_json, void* ctx_ptr) {
     auto* ctx = static_cast<ParseSmsCtx*>(ctx_ptr);
-    if (ctx->list->count >= ctx->list->items.size()) {
-        return false;
-    }
+    if (!ctx->cb) return false;
 
     char id_buf[24] = {};
     char num_buf[64] = {};
     char tag_buf[16] = {};
     char date_buf[48] = {};
-    static char hex_buf[4096];  // Max firmware content is 2144 hex chars (S8)
+    char hex_buf[2304];  // Max firmware content is 2144 hex chars (S8)
     size_t hex_len = 0;
 
     if (!json_get_string(obj_json, "id", id_buf, sizeof(id_buf))) {
@@ -44,8 +43,7 @@ bool parse_one_sms(std::string_view obj_json, void* ctx_ptr) {
     hex_buf[0] = '\0';
     json_get_string(obj_json, "content", hex_buf, sizeof(hex_buf), &hex_len);
 
-    SmsMessage& msg = ctx->list->items[ctx->list->count];
-    msg = SmsMessage{};
+    SmsMessage msg{};
     msg.id.assign(id_buf);
     msg.number.assign(num_buf);
     msg.tag.assign(tag_buf);
@@ -58,8 +56,7 @@ bool parse_one_sms(std::string_view obj_json, void* ctx_ptr) {
                      ctx->max_content_bytes, &dlen, nullptr);
     msg.content.assign(decoded, dlen);
 
-    ++ctx->list->count;
-    return true;
+    return ctx->cb(msg, ctx->user_ctx);
 }
 
 }  // namespace
@@ -282,8 +279,8 @@ bool GoAheadModem::get_sms_capacity(SmsCapacity& out, bool& auth_expired) {
     return true;
 }
 
-bool GoAheadModem::list_sms(int tag, int fetch_count, SmsList& out, bool& auth_expired) {
-    out.clear();
+bool GoAheadModem::list_sms(int tag, int fetch_count, SmsCallback cb, void* user_ctx,
+                            bool& auth_expired) {
     auth_expired = false;
 
     if (fetch_count < 1) fetch_count = 10;
@@ -309,7 +306,7 @@ bool GoAheadModem::list_sms(int tag, int fetch_count, SmsList& out, bool& auth_e
         return false;
     }
 
-    ParseSmsCtx ctx{&out, cfg_.sms_max_content_bytes};
+    ParseSmsCtx ctx{cb, user_ctx, cfg_.sms_max_content_bytes};
     if (!json_for_each_object_in_array(resp.body, "messages", parse_one_sms, &ctx)) {
         return false;
     }

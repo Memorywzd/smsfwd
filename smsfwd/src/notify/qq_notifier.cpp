@@ -71,35 +71,35 @@ SendOutcome QqNotifier::send(std::string_view text) {
         return out;
     }
 
-    static char esc_id[128];
-    static char esc_msg[6144];
-    static char payload[6656];
-
-    if (!json_escape(cfg_.qq_id.view(), esc_id, sizeof(esc_id)) ||
-        !json_escape(text, esc_msg, sizeof(esc_msg))) {
-        out.status = SendStatus::Retryable;
-        out.detail.assign("JSON escape buffer overflow");
-        return out;
-    }
-
     // Always include "auto_escape":true to prevent [CQ:...] injection from SMS body (Design §4.7 / H2)
-    int plen = 0;
-    if (cfg_.qq_message_type == "group") {
-        plen = std::snprintf(payload, sizeof(payload),
-                             "{\"message_type\":\"group\",\"group_id\":\"%s\","
-                             "\"message\":\"%s\",\"auto_escape\":true}",
-                             esc_id, esc_msg);
-    } else {
-        plen = std::snprintf(payload, sizeof(payload),
-                             "{\"message_type\":\"private\",\"user_id\":\"%s\","
-                             "\"message\":\"%s\",\"auto_escape\":true}",
-                             esc_id, esc_msg);
-    }
-    if (plen <= 0 || static_cast<size_t>(plen) >= sizeof(payload)) {
+    char payload[6144];
+    size_t pos = 0;
+    auto append_lit = [&](std::string_view sv) -> bool {
+        if (pos + sv.size() >= sizeof(payload)) return false;
+        std::memcpy(payload + pos, sv.data(), sv.size());
+        pos += sv.size();
+        return true;
+    };
+    auto append_esc = [&](std::string_view sv) -> bool {
+        size_t written = 0;
+        if (!json_escape(sv, payload + pos, sizeof(payload) - pos, &written)) return false;
+        pos += written;
+        return true;
+    };
+
+    const char* prefix = (cfg_.qq_message_type == "group")
+                             ? "{\"message_type\":\"group\",\"group_id\":\""
+                             : "{\"message_type\":\"private\",\"user_id\":\"";
+    if (!append_lit(prefix) ||
+        !append_esc(cfg_.qq_id.view()) ||
+        !append_lit("\",\"message\":\"") ||
+        !append_esc(text) ||
+        !append_lit("\",\"auto_escape\":true}")) {
         out.status = SendStatus::Retryable;
         out.detail.assign("QQ JSON payload overflow");
         return out;
     }
+    payload[pos] = '\0';
 
     FixedStr<256> path;
     if (!cfg_.qq_access_token.empty()) {
@@ -130,7 +130,7 @@ SendOutcome QqNotifier::send(std::string_view text) {
     req.dns_primary = cfg_.dns_primary.c_str();
     req.dns_secondary = cfg_.dns_secondary.c_str();
     req.content_type = "application/json";
-    req.body = std::string_view(payload, static_cast<size_t>(plen));
+    req.body = std::string_view(payload, pos);
     req.timeout_sec = cfg_.http_timeout_sec;
     req.utc_now_sec = sntp_.now_utc_sec();
 

@@ -257,7 +257,7 @@ size_t TrustAnchorStore::load_extra_der_dir(const char* dir_path) {
         std::FILE* f = std::fopen(full_path.c_str(), "rb");
         if (!f) continue;
 
-        static unsigned char der_buf[4096];
+        unsigned char der_buf[4096];
         size_t der_len = std::fread(der_buf, 1, sizeof(der_buf), f);
         int extra_byte = std::fgetc(f);
         std::fclose(f);
@@ -339,7 +339,7 @@ Error HttpClient::request(const HttpRequest& req, HttpResponseMeta& meta_out) {
         }
     }
 
-    // Build HTTP/1.1 request in fixed buffer
+    // Build HTTP/1.1 headers in compact stack buffer (body is sent directly without copying)
     bool is_default_port = (!req.use_tls && req.port == 80) || (req.use_tls && req.port == 443);
     FixedStr<128> host_hdr;
     if (is_default_port) {
@@ -348,10 +348,11 @@ Error HttpClient::request(const HttpRequest& req, HttpResponseMeta& meta_out) {
         host_hdr.set_fmt("%s:%u", req.host, static_cast<unsigned>(req.port));
     }
 
+    char hdr_buf[1024];
     int hdr_len = 0;
     if (!req.body.empty()) {
         hdr_len = std::snprintf(
-            req_buf_, sizeof(req_buf_),
+            hdr_buf, sizeof(hdr_buf),
             "%s %s HTTP/1.1\r\n"
             "Host: %s\r\n"
             "User-Agent: smsfwd/1.0\r\n"
@@ -368,7 +369,7 @@ Error HttpClient::request(const HttpRequest& req, HttpResponseMeta& meta_out) {
             req.body.size());
     } else {
         hdr_len = std::snprintf(
-            req_buf_, sizeof(req_buf_),
+            hdr_buf, sizeof(hdr_buf),
             "%s %s HTTP/1.1\r\n"
             "Host: %s\r\n"
             "User-Agent: smsfwd/1.0\r\n"
@@ -378,14 +379,10 @@ Error HttpClient::request(const HttpRequest& req, HttpResponseMeta& meta_out) {
             req.method, req.path, host_hdr.c_str(),
             req.extra_headers ? req.extra_headers : "");
     }
-    if (hdr_len <= 0 || static_cast<size_t>(hdr_len) + req.body.size() >= sizeof(req_buf_)) {
+    if (hdr_len <= 0 || static_cast<size_t>(hdr_len) >= sizeof(hdr_buf)) {
         return Error::BufferOverflow;
     }
-    if (!req.body.empty()) {
-        std::memcpy(req_buf_ + hdr_len, req.body.data(), req.body.size());
-    }
-    size_t req_len = static_cast<size_t>(hdr_len) + req.body.size();
-    req_buf_[req_len] = '\0';
+    std::string_view hdr_sv(hdr_buf, static_cast<size_t>(hdr_len));
 
     // Resolve host -> IPv4 (no-op for IPv4 literals like 127.0.0.1)
     FixedStr<20> ip;
@@ -404,9 +401,9 @@ Error HttpClient::request(const HttpRequest& req, HttpResponseMeta& meta_out) {
     size_t raw_len = 0;
     Error io_err = Error::Ok;
     if (req.use_tls) {
-        io_err = exchange_tls(fd.get(), req, req_len, deadline_ms, raw_len, meta_out.tls_error);
+        io_err = exchange_tls(fd.get(), req, hdr_sv, req.body, deadline_ms, raw_len, meta_out.tls_error);
     } else {
-        io_err = exchange_plain(fd.get(), req_len, deadline_ms, raw_len);
+        io_err = exchange_plain(fd.get(), hdr_sv, req.body, deadline_ms, raw_len);
     }
     if (io_err != Error::Ok) {
         return io_err;
@@ -415,20 +412,31 @@ Error HttpClient::request(const HttpRequest& req, HttpResponseMeta& meta_out) {
     return finalize_response(raw_len, meta_out);
 }
 
-Error HttpClient::exchange_plain(int fd, size_t req_len, uint64_t deadline_ms, size_t& raw_len) {
+Error HttpClient::exchange_plain(int fd, std::string_view hdr, std::string_view body,
+                                 uint64_t deadline_ms, size_t& raw_len) {
     raw_len = 0;
-    size_t sent = 0;
-    while (sent < req_len) {
-        int pr = poll_until(fd, POLLOUT, deadline_ms);
-        if (pr == 0) return Error::Timeout;
-        if (pr < 0) return Error::IoError;
-        ssize_t n = ::send(fd, req_buf_ + sent, req_len - sent, MSG_NOSIGNAL);
-        if (n < 0) {
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
-            return Error::IoError;
+    auto send_all = [&](std::string_view data) -> Error {
+        size_t sent = 0;
+        while (sent < data.size()) {
+            int pr = poll_until(fd, POLLOUT, deadline_ms);
+            if (pr == 0) return Error::Timeout;
+            if (pr < 0) return Error::IoError;
+            ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+            if (n < 0) {
+                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+                return Error::IoError;
+            }
+            if (n == 0) return Error::IoError;
+            sent += static_cast<size_t>(n);
         }
-        if (n == 0) return Error::IoError;
-        sent += static_cast<size_t>(n);
+        return Error::Ok;
+    };
+
+    Error serr = send_all(hdr);
+    if (serr != Error::Ok) return serr;
+    if (!body.empty()) {
+        serr = send_all(body);
+        if (serr != Error::Ok) return serr;
     }
 
     while (true) {
@@ -462,8 +470,9 @@ Error HttpClient::exchange_plain(int fd, size_t req_len, uint64_t deadline_ms, s
     return raw_len > 0 ? Error::Ok : Error::IoError;
 }
 
-Error HttpClient::exchange_tls(int fd, const HttpRequest& req, size_t req_len,
-                               uint64_t deadline_ms, size_t& raw_len, int& tls_err_out) {
+Error HttpClient::exchange_tls(int fd, const HttpRequest& req, std::string_view hdr,
+                               std::string_view body, uint64_t deadline_ms,
+                               size_t& raw_len, int& tls_err_out) {
     raw_len = 0;
     tls_err_out = 0;
 
@@ -499,7 +508,11 @@ Error HttpClient::exchange_tls(int fd, const HttpRequest& req, size_t req_len,
     br_sslio_context ioc;
     br_sslio_init(&ioc, &sc_.eng, tls_sock_read, &io_ctx, tls_sock_write, &io_ctx);
 
-    if (br_sslio_write_all(&ioc, req_buf_, req_len) != 0 || br_sslio_flush(&ioc) != 0) {
+    bool write_ok = (br_sslio_write_all(&ioc, hdr.data(), hdr.size()) == 0);
+    if (write_ok && !body.empty()) {
+        write_ok = (br_sslio_write_all(&ioc, body.data(), body.size()) == 0);
+    }
+    if (!write_ok || br_sslio_flush(&ioc) != 0) {
         tls_err_out = br_ssl_engine_last_error(&sc_.eng);
         return io_ctx.timed_out ? Error::Timeout : Error::TlsFailed;
     }

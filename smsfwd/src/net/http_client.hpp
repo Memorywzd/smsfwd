@@ -48,8 +48,9 @@ public:
     Error request(const HttpRequest& req, HttpResponseMeta& meta_out);
 
 private:
-    Error exchange_plain(int fd, size_t req_len, uint64_t deadline_ms, size_t& raw_len);
-    Error exchange_tls(int fd, const HttpRequest& req, size_t req_len,
+    Error exchange_plain(int fd, std::string_view hdr, std::string_view body,
+                         uint64_t deadline_ms, size_t& raw_len);
+    Error exchange_tls(int fd, const HttpRequest& req, std::string_view hdr, std::string_view body,
                        uint64_t deadline_ms, size_t& raw_len, int& tls_err_out);
     Error finalize_response(size_t raw_len, HttpResponseMeta& meta_out);
 
@@ -57,7 +58,6 @@ private:
     br_ssl_client_context sc_{};
     br_x509_minimal_context xc_{};
     unsigned char tls_iobuf_[BR_SSL_BUFSIZE_BIDI]{};
-    char req_buf_[kHttpReqMaxBytes + 1]{};
     char raw_buf_[kHttpRespMaxBytes + 1]{};
 };
 

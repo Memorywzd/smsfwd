@@ -1,6 +1,7 @@
 #include "telegram_notifier.hpp"
 
 #include <cstdio>
+#include <cstring>
 
 #include "core/codec.hpp"
 #include "core/logger.hpp"
@@ -94,26 +95,32 @@ SendOutcome TelegramNotifier::send(std::string_view text) {
         return out;
     }
 
-    // Build JSON body: {"chat_id":"...","text":"..."} (NO parse_mode: plain text per §4.7)
-    static char esc_chat[128];
-    static char esc_text[6144];
-    static char payload[6656];
+    // Build JSON body directly into stack buffer: {"chat_id":"...","text":"..."} (NO parse_mode per §4.7)
+    char payload[6144];
+    size_t pos = 0;
+    auto append_lit = [&](std::string_view sv) -> bool {
+        if (pos + sv.size() >= sizeof(payload)) return false;
+        std::memcpy(payload + pos, sv.data(), sv.size());
+        pos += sv.size();
+        return true;
+    };
+    auto append_esc = [&](std::string_view sv) -> bool {
+        size_t written = 0;
+        if (!json_escape(sv, payload + pos, sizeof(payload) - pos, &written)) return false;
+        pos += written;
+        return true;
+    };
 
-    if (!json_escape(cfg_.tg_chat_id.view(), esc_chat, sizeof(esc_chat)) ||
-        !json_escape(text, esc_text, sizeof(esc_text))) {
-        out.status = SendStatus::Retryable;
-        out.detail.assign("JSON escape buffer overflow");
-        return out;
-    }
-
-    int plen = std::snprintf(payload, sizeof(payload),
-                             "{\"chat_id\":\"%s\",\"text\":\"%s\"}",
-                             esc_chat, esc_text);
-    if (plen <= 0 || static_cast<size_t>(plen) >= sizeof(payload)) {
+    if (!append_lit("{\"chat_id\":\"") ||
+        !append_esc(cfg_.tg_chat_id.view()) ||
+        !append_lit("\",\"text\":\"") ||
+        !append_esc(text) ||
+        !append_lit("\"}")) {
         out.status = SendStatus::Retryable;
         out.detail.assign("Telegram JSON payload overflow");
         return out;
     }
+    payload[pos] = '\0';
 
     FixedStr<192> path;
     if (!path.set_fmt("/bot%s/sendMessage", cfg_.tg_bot_token.c_str())) {
@@ -133,7 +140,7 @@ SendOutcome TelegramNotifier::send(std::string_view text) {
     req.dns_primary = cfg_.dns_primary.c_str();
     req.dns_secondary = cfg_.dns_secondary.c_str();
     req.content_type = "application/json";
-    req.body = std::string_view(payload, static_cast<size_t>(plen));
+    req.body = std::string_view(payload, pos);
     req.timeout_sec = cfg_.http_timeout_sec;
     req.utc_now_sec = sntp_.now_utc_sec();
 

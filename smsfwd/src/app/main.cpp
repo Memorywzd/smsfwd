@@ -76,8 +76,9 @@ bool pid_is_smsfwd(pid_t pid) {
 
 bool acquire_single_instance_pid() {
     if (std::FILE* f = std::fopen(kPidPath, "r")) {
-        int old_pid = 0;
-        if (std::fscanf(f, "%d", &old_pid) == 1 &&
+        char pbuf[32] = {};
+        int old_pid = std::fgets(pbuf, sizeof(pbuf), f) ? std::atoi(pbuf) : 0;
+        if (old_pid > 1 &&
             old_pid != static_cast<int>(::getpid()) &&
             pid_is_smsfwd(static_cast<pid_t>(old_pid))) {
             std::fclose(f);
@@ -204,6 +205,7 @@ int main(int argc, char** argv) {
     }
 
     ::signal(SIGPIPE, SIG_IGN);
+    ::signal(SIGHUP, SIG_IGN);
     struct sigaction sa{};
     sa.sa_handler = handle_signal;
     ::sigemptyset(&sa.sa_mask);

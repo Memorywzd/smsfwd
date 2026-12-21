@@ -77,12 +77,9 @@ struct SmsMessage {
     }
 };
 
-struct SmsList {
-    std::array<SmsMessage, kMaxSmsFetchList> items{};
-    size_t count = 0;
-
-    void clear() { count = 0; }
-};
+// Streaming callback for listing SMS without allocating large multi-SMS arrays.
+// Return true to continue receiving items, false to stop early.
+using SmsCallback = bool (*)(const SmsMessage& msg, void* ctx);
 
 struct ModemStatus {
     bool logged_in = false;

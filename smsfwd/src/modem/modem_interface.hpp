@@ -25,8 +25,8 @@ public:
     // Query SMS NV storage capacity (used = rev + send + draft, total = nv_total).
     virtual bool get_sms_capacity(SmsCapacity& out, bool& auth_expired) = 0;
 
-    // Query SMS list filtered by tag (0=read, 1=unread) sorted ascending by id.
-    virtual bool list_sms(int tag, int fetch_count, SmsList& out, bool& auth_expired) = 0;
+    // Stream SMS filtered by tag (0=read, 1=unread) sorted ascending by id.
+    virtual bool list_sms(int tag, int fetch_count, SmsCallback cb, void* ctx, bool& auth_expired) = 0;
 
     // Mark SMS as read (tag=0).
     virtual bool mark_sms_read(std::string_view id, bool& auth_expired) = 0;

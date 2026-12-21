@@ -511,62 +511,45 @@ void SmsPipeline::ingest_unread_sms(const SmsMessage& msg, uint64_t now_ms) {
 void SmsPipeline::poll_unread_sms(uint64_t now_ms) {
     if (auth_state_ != AuthState::LoggedIn) return;
 
-    static SmsList list;
+    struct PollCtx {
+        SmsPipeline* self;
+        uint64_t now_ms;
+        size_t returned;
+        bool all_shadowed;
+    };
+
+    auto on_unread = [](const SmsMessage& m, void* ctx_ptr) -> bool {
+        auto* ctx = static_cast<PollCtx*>(ctx_ptr);
+        if (!m.tag.empty() && m.tag != "1") return true;
+        ++ctx->returned;
+        int idx = ctx->self->find_slot_by_id(m.id.view());
+        if (idx < 0 || !ctx->self->queue_[static_cast<size_t>(idx)].debounce_done) {
+            ctx->all_shadowed = false;
+        }
+        ctx->self->ingest_unread_sms(m, ctx->now_ms);
+        return true;
+    };
+
     int fetch = static_cast<int>(cfg_.sms_fetch_count);
     if (fetch < 1) fetch = 10;
 
+    PollCtx ctx{this, now_ms, 0, true};
     bool auth_exp = false;
-    if (!modem_.list_sms(/*tag=*/1, fetch, list, auth_exp)) {
+    if (!modem_.list_sms(/*tag=*/1, fetch, on_unread, &ctx, auth_exp)) {
         if (auth_exp) on_auth_expired(now_ms);
         return;
     }
 
-    // Dynamic expansion (Design §4.2): if all returned items are already tracked & in retry/backoff
-    // and count == fetch, temporarily expand to 20 -> 30 so newer unread SMS aren't shadowed.
-    auto all_shadowed = [&]() -> bool {
-        if (list.count < static_cast<size_t>(fetch)) return false;
-        for (size_t i = 0; i < list.count; ++i) {
-            int idx = find_slot_by_id(list.items[i].id.view());
-            if (idx < 0) return false;
-            const PendingSmsItem& it = queue_[static_cast<size_t>(idx)];
-            if (!it.debounce_done) return false;
+    // Dynamic expansion (Design §4.2): if all returned items were already tracked & past debounce
+    // and count >= fetch, temporarily expand to 20 -> 30 so newer unread SMS aren't shadowed.
+    while (ctx.all_shadowed && ctx.returned >= static_cast<size_t>(fetch) && fetch < 30) {
+        fetch = (fetch < 20) ? 20 : 30;
+        ctx.returned = 0;
+        ctx.all_shadowed = true;
+        if (!modem_.list_sms(/*tag=*/1, fetch, on_unread, &ctx, auth_exp)) {
+            if (auth_exp) on_auth_expired(now_ms);
+            break;
         }
-        return true;
-    };
-
-    if (all_shadowed() && fetch < 30) {
-        int next_fetch = (fetch < 20) ? 20 : 30;
-        static SmsList expanded;
-        bool exp_auth = false;
-        if (modem_.list_sms(/*tag=*/1, next_fetch, expanded, exp_auth)) {
-            list = expanded;
-            if (next_fetch == 20 && expanded.count >= 20) {
-                bool all_in = true;
-                for (size_t i = 0; i < expanded.count; ++i) {
-                    int idx = find_slot_by_id(expanded.items[i].id.view());
-                    if (idx < 0 || !queue_[static_cast<size_t>(idx)].debounce_done) {
-                        all_in = false;
-                        break;
-                    }
-                }
-                if (all_in) {
-                    static SmsList expanded30;
-                    bool exp30_auth = false;
-                    if (modem_.list_sms(/*tag=*/1, 30, expanded30, exp30_auth)) {
-                        list = expanded30;
-                    }
-                }
-            }
-        } else if (exp_auth) {
-            on_auth_expired(now_ms);
-            return;
-        }
-    }
-
-    for (size_t i = 0; i < list.count; ++i) {
-        const SmsMessage& m = list.items[i];
-        if (!m.tag.empty() && m.tag != "1") continue;
-        ingest_unread_sms(m, now_ms);
     }
 }
 
@@ -596,7 +579,7 @@ void SmsPipeline::deliver_channel(PendingSmsItem& item, bool is_tg, uint64_t now
     uint64_t& next_retry = is_tg ? item.tg_next_retry_ms : item.qq_next_retry_ms;
     if (now_ms < next_retry) return;
 
-    static char body[kSmsContentBufCap + 256];
+    char body[kSmsContentBufCap + 256];
     format_sms_text(item.sms, body, sizeof(body));
 
     SendOutcome out = n->send(body);
@@ -772,28 +755,27 @@ void SmsPipeline::run_cleanup_check(uint64_t now_ms, bool network_online) {
         }
 
         int prev_used = cap.used();
-        static SmsList read_list;
-        if (!modem_.list_sms(/*tag=*/0, 10, read_list, auth_exp)) {
+        FixedStr<16> victim_id;
+        auto pick_oldest_read = [](const SmsMessage& m, void* ctx_ptr) -> bool {
+            // Strict double-check: ONLY accept SMS verified as tag == "0" (read)
+            if (m.tag == "0" && !m.id.empty()) {
+                *static_cast<FixedStr<16>*>(ctx_ptr) = m.id;
+                return false;  // stop on first (oldest) match
+            }
+            return true;
+        };
+        if (!modem_.list_sms(/*tag=*/0, 10, pick_oldest_read, &victim_id, auth_exp)) {
             if (auth_exp) on_auth_expired(now_ms);
             break;
         }
 
-        // Strict double-check: ONLY delete an SMS verified as tag == "0" (read)
-        const SmsMessage* victim = nullptr;
-        for (size_t i = 0; i < read_list.count; ++i) {
-            if (read_list.items[i].tag == "0") {
-                victim = &read_list.items[i];
-                break;
-            }
-        }
-
-        if (victim) {
-            if (!modem_.delete_sms(victim->id.view(), auth_exp)) {
+        if (!victim_id.empty()) {
+            if (!modem_.delete_sms(victim_id.view(), auth_exp)) {
                 if (auth_exp) on_auth_expired(now_ms);
                 break;
             }
             log_info("pipe", "deleted oldest read SMS id=%s (used=%d/%d)",
-                     victim->id.c_str(), prev_used, cap.nv_total);
+                     victim_id.c_str(), prev_used, cap.nv_total);
             if (hooks_.on_after_delete) hooks_.on_after_delete(hooks_.ctx);
 
             if (!modem_.get_sms_capacity(cap, auth_exp)) {

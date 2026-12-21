@@ -41,6 +41,35 @@ bool bind_socket_to_iface(int fd, const char* iface) {
                         iface, static_cast<socklen_t>(len + 1)) == 0;
 }
 
+namespace {
+
+bool parse_hex_ulong(const char* s, size_t len, unsigned long& out) {
+    if (len == 0 || len > 16) return false;
+    unsigned long v = 0;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        unsigned d = 0;
+        if (c >= '0' && c <= '9') d = static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') d = static_cast<unsigned>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = static_cast<unsigned>(c - 'A' + 10);
+        else return false;
+        v = (v << 4) | d;
+    }
+    out = v;
+    return true;
+}
+
+bool next_ws_token(const char*& p, const char*& tok_start, size_t& tok_len) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (!*p) return false;
+    tok_start = p;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') ++p;
+    tok_len = static_cast<size_t>(p - tok_start);
+    return true;
+}
+
+}  // namespace
+
 bool check_default_route_sole_iface(const char* expected_iface) {
     if (!expected_iface || !expected_iface[0]) return false;
     std::FILE* f = std::fopen("/proc/net/route", "r");
@@ -53,18 +82,29 @@ bool check_default_route_sole_iface(const char* expected_iface) {
         return false;
     }
 
+    size_t exp_len = std::strlen(expected_iface);
     int default_count = 0;
     bool all_match = true;
     while (std::fgets(line, sizeof(line), f)) {
-        char iface[32] = {};
-        unsigned long dest = 0, gw = 0, flags = 0, mask = 0;
-        int refcnt = 0, use = 0, metric = 0;
-        if (std::sscanf(line, "%31s %lx %lx %lx %d %d %d %lx",
-                        iface, &dest, &gw, &flags, &refcnt, &use, &metric, &mask) >= 8) {
+        const char* p = line;
+        const char* cols[8] = {};
+        size_t lens[8] = {};
+        bool ok = true;
+        for (int c = 0; c < 8; ++c) {
+            if (!next_ws_token(p, cols[c], lens[c])) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) continue;
+        unsigned long dest = 0, flags = 0, mask = 0;
+        if (parse_hex_ulong(cols[1], lens[1], dest) &&
+            parse_hex_ulong(cols[3], lens[3], flags) &&
+            parse_hex_ulong(cols[7], lens[7], mask)) {
             // RTF_UP = 0x0001
             if (dest == 0UL && mask == 0UL && (flags & 0x0001UL) != 0UL) {
                 ++default_count;
-                if (std::strcmp(iface, expected_iface) != 0) {
+                if (lens[0] != exp_len || std::memcmp(cols[0], expected_iface, exp_len) != 0) {
                     all_match = false;
                 }
             }

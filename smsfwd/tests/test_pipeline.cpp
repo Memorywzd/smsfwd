@@ -80,27 +80,27 @@ public:
         return true;
     }
 
-    bool list_sms(int tag, int fetch_count, smsfwd::SmsList& out, bool& auth_expired) override {
+    bool list_sms(int tag, int fetch_count, smsfwd::SmsCallback cb, void* ctx,
+                  bool& auth_expired) override {
         auth_expired = false;
-        out.clear();
         std::string want = (tag == 0) ? "0" : "1";
+        int emitted = 0;
         for (const auto& m : inbox) {
             bool match = (m.tag == want);
             if (tag == 0 && inject_unread_in_read_query && m.tag == "1") {
                 match = true;  // Simulate buggy/unfiltered response to verify safety check
             }
             if (!match) continue;
-            if (out.count >= static_cast<size_t>(fetch_count) || out.count >= out.items.size()) {
-                break;
-            }
-            smsfwd::SmsMessage& dst = out.items[out.count++];
-            dst = smsfwd::SmsMessage{};
+            if (emitted >= fetch_count) break;
+            smsfwd::SmsMessage dst{};
             dst.id.assign(m.id.c_str());
             dst.number.assign(m.number.c_str());
             dst.date.assign(m.date.c_str());
             dst.tag.assign(m.tag.c_str());
             dst.content.assign(m.content.c_str());
             dst.raw_content_len = m.raw_len;
+            ++emitted;
+            if (!cb(dst, ctx)) break;
         }
         return true;
     }

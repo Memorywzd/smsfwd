@@ -246,9 +246,9 @@ bool WifiManager::cleanup_orphan_wpa(WatchdogFn kick_wd) {
     // Clean any orphaned wpa_supplicant recorded in /tmp/wpa_smsfwd.pid BEFORE touching hostapd
     std::FILE* f = std::fopen(kWpaPidPath, "r");
     if (f) {
-        int old_pid = 0;
-        if (std::fscanf(f, "%d", &old_pid) == 1 && old_pid > 1 &&
-            old_pid != static_cast<int>(::getpid())) {
+        char pbuf[32] = {};
+        int old_pid = std::fgets(pbuf, sizeof(pbuf), f) ? std::atoi(pbuf) : 0;
+        if (old_pid > 1 && old_pid != static_cast<int>(::getpid())) {
             pid_t target = static_cast<pid_t>(old_pid);
             if (pid_matches_cmdline(target, "wpa_supplicant")) {
                 log_warn("wifi", "cleaning orphaned wpa_supplicant pid=%d", old_pid);

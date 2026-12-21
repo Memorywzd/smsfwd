@@ -6,6 +6,7 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <io.h>
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -136,56 +137,59 @@ void Logger::vlog(LogLevel lvl, const char* tag, const char* fmt, va_list ap) {
 }
 
 void Logger::write_line_bounded(const char* line, size_t len) {
-    // Keep /tmp/smsfwd.log strictly <= max_bytes_ (default 64 KB) with NO secondary backup file,
-    // because /tmp on ZX297520V3 is unswappable ramfs (CONFIG_TINY_SHMEM).
-    std::FILE* f = std::fopen(path_.c_str(), "rb");
-    size_t cur_size = 0;
+    // Keep /tmp/smsfwd.log strictly <= max_bytes_ (default 64 KB) with NO secondary backup file
+    // and ZERO large static BSS buffer, because /tmp on ZX297520V3 is unswappable ramfs.
+    std::FILE* f = std::fopen(path_.c_str(), "r+b");
     if (f) {
+        size_t cur_size = 0;
         if (std::fseek(f, 0, SEEK_END) == 0) {
             long sz = std::ftell(f);
             if (sz > 0) cur_size = static_cast<size_t>(sz);
         }
         if (cur_size + len > max_bytes_) {
-            // Keep the newest half of the file, aligned to the next newline boundary.
+            // Compact in-place: keep newest half of the file aligned to next '\n' using a 2 KB stack chunk.
             size_t keep_target = max_bytes_ / 2;
             if (keep_target + len > max_bytes_) {
                 keep_target = (max_bytes_ > len) ? (max_bytes_ - len) : 0;
             }
-            static char tail_buf[kLogMaxBytes / 2 + 1];
-            if (keep_target > sizeof(tail_buf) - 1) {
-                keep_target = sizeof(tail_buf) - 1;
-            }
-            size_t read_len = 0;
-            if (keep_target > 0 && cur_size > 0) {
-                size_t offset = (cur_size > keep_target) ? (cur_size - keep_target) : 0;
-                if (std::fseek(f, static_cast<long>(offset), SEEK_SET) == 0) {
-                    read_len = std::fread(tail_buf, 1, keep_target, f);
+            size_t src_off = (cur_size > keep_target) ? (cur_size - keep_target) : 0;
+            if (src_off > 0 && std::fseek(f, static_cast<long>(src_off), SEEK_SET) == 0) {
+                int ch = 0;
+                while (src_off < cur_size && (ch = std::fgetc(f)) != EOF) {
+                    ++src_off;
+                    if (ch == '\n') break;
                 }
             }
-            std::fclose(f);
-            f = nullptr;
 
-            // Advance past partial first line if we sliced mid-file
-            size_t start = 0;
-            if (read_len > 0 && cur_size > keep_target) {
-                const char* nl = static_cast<const char*>(std::memchr(tail_buf, '\n', read_len));
-                if (nl) {
-                    start = static_cast<size_t>(nl - tail_buf) + 1;
-                } else {
-                    start = read_len;
-                }
+            char chunk[2048];
+            size_t dst_off = 0;
+            while (src_off < cur_size) {
+                size_t to_read = cur_size - src_off;
+                if (to_read > sizeof(chunk)) to_read = sizeof(chunk);
+                if (std::fseek(f, static_cast<long>(src_off), SEEK_SET) != 0) break;
+                size_t rd = std::fread(chunk, 1, to_read, f);
+                if (rd == 0) break;
+                if (std::fseek(f, static_cast<long>(dst_off), SEEK_SET) != 0) break;
+                std::fwrite(chunk, 1, rd, f);
+                src_off += rd;
+                dst_off += rd;
             }
-            std::FILE* wf = std::fopen(path_.c_str(), "wb");
-            if (wf) {
-                if (start < read_len) {
-                    std::fwrite(tail_buf + start, 1, read_len - start, wf);
-                }
-                std::fwrite(line, 1, len, wf);
-                std::fclose(wf);
-            }
+            std::fseek(f, static_cast<long>(dst_off), SEEK_SET);
+            std::fwrite(line, 1, len, f);
+            std::fflush(f);
+            size_t final_len = dst_off + len;
+#ifdef _WIN32
+            ::_chsize_s(::_fileno(f), static_cast<__int64>(final_len));
+#else
+            int tr = ::ftruncate(::fileno(f), static_cast<off_t>(final_len));
+            (void)tr;
+#endif
+            std::fclose(f);
             return;
         }
+        std::fwrite(line, 1, len, f);
         std::fclose(f);
+        return;
     }
 
     std::FILE* af = std::fopen(path_.c_str(), "ab");
