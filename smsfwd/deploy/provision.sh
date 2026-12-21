@@ -147,7 +147,7 @@ assert_baseline "dhcpEnabled" "1"
 echo ""
 if [ "$FAIL_COUNT" -eq 0 ]; then
     echo "=== PROVISIONING COMPLETE: ALL CHECKS PASSED ==="
-    echo "Note: reboot the dongle so sms_wifi_switch=0 and pwron_auto_check=0 take full effect."
+    echo "Note: reboot the dongle so Sleep_interval=-1 and pwron_auto_check=0 take full effect."
     exit 0
 else
     echo "=== PROVISIONING FINISHED WITH $FAIL_COUNT FAILURE(S) ==="
