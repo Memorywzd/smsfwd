@@ -17,6 +17,18 @@
 #include "notify/qq_notifier.hpp"
 #include "notify/telegram_notifier.hpp"
 
+#if defined(__linux__) && defined(__arm__) && !defined(__EXCEPTIONS)
+// Minimal C++ ABI runtime hooks for static musl ARM builds without libunwind/libc++abi bloat.
+extern "C" void __cxa_pure_virtual() { ::_exit(1); }
+void operator delete(void*) noexcept {}
+void operator delete(void*, std::size_t) noexcept {}
+namespace std {
+inline namespace __1 {
+void __libcpp_verbose_abort(const char*, ...) noexcept { ::_exit(1); }
+}  // namespace __1
+}  // namespace std
+#endif
+
 namespace {
 
 constexpr const char* kDefaultConfigPath = "/mnt/userdata/smsfwd/smsfwd.conf";
