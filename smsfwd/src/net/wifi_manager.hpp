@@ -56,6 +56,7 @@ private:
                                    char* reply, size_t reply_sz);
     static bool query_ctrl_field(const char* srv_path, const char* key,
                                  char* val_out, size_t val_sz);
+    static bool is_iface_up(const char* iface);
     static bool pid_matches_cmdline(pid_t pid, const char* needle);
     static bool run_cmd_timeout(const char* prog, char* const argv[],
                                 uint32_t timeout_ms, WatchdogFn kick_wd,

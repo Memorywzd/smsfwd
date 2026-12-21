@@ -120,6 +120,22 @@ const char* WifiManager::find_tool(const char* sbin_path, const char* bin_path) 
     return bin_path;
 }
 
+bool WifiManager::is_iface_up(const char* iface) {
+    if (!iface || !iface[0]) return false;
+    char path[64];
+    std::snprintf(path, sizeof(path), "/sys/class/net/%s/flags", iface);
+    std::FILE* f = std::fopen(path, "r");
+    if (!f) return false;
+    char buf[32] = {};
+    bool up = false;
+    if (std::fgets(buf, sizeof(buf), f)) {
+        unsigned long flags = std::strtoul(buf, nullptr, 0);
+        up = ((flags & 0x1UL) != 0UL);  // IFF_UP
+    }
+    std::fclose(f);
+    return up;
+}
+
 bool WifiManager::pid_matches_cmdline(pid_t pid, const char* needle) {
     if (pid <= 1 || !needle) return false;
     char path[64];
@@ -329,34 +345,53 @@ bool WifiManager::ensure_hostapd_disabled(uint32_t max_wait_sec, WatchdogFn kick
         return false;
     }
 
-    if (std::strcmp(state, "DISABLED") == 0) {
-        log_info("wifi", "hostapd already DISABLED");
-        return true;
-    }
+    bool need_driver_wait = false;
 
-    log_warn("wifi", "hostapd state is %s, sending DISABLE via control socket", state);
-    char reply[128] = {};
-    ctrl_socket_request(kHostapdCtrlSock, "DISABLE", reply, sizeof(reply));
+    if (std::strcmp(state, "DISABLED") != 0) {
+        log_warn("wifi", "hostapd state is %s, sending DISABLE via control socket", state);
+        char reply[128] = {};
+        ctrl_socket_request(kHostapdCtrlSock, "DISABLE", reply, sizeof(reply));
 
-    bool confirmed = false;
-    for (int i = 0; i < 10; ++i) {
-        if (kick_wd) kick_wd();
-        if (query_ctrl_field(kHostapdCtrlSock, "state", state, sizeof(state)) &&
-            std::strcmp(state, "DISABLED") == 0) {
-            confirmed = true;
-            break;
+        bool confirmed = false;
+        for (int i = 0; i < 10; ++i) {
+            if (kick_wd) kick_wd();
+            if (query_ctrl_field(kHostapdCtrlSock, "state", state, sizeof(state)) &&
+                std::strcmp(state, "DISABLED") == 0) {
+                confirmed = true;
+                break;
+            }
+            sleep_ms(500);
         }
-        sleep_ms(500);
-    }
-    if (!confirmed) {
-        log_error("wifi", "hostapd failed to enter DISABLED (current=%s)", state);
-        return false;
+        if (!confirmed) {
+            log_error("wifi", "hostapd failed to enter DISABLED (current=%s)", state);
+            return false;
+        }
+        need_driver_wait = true;
     }
 
-    // Wait 3s for ssv6x5x driver to finish ssv6200_sw_scan_complete and ssv6200_stop (Design W5)
-    log_info("wifi", "hostapd confirmed DISABLED; waiting %us for SSV6020C driver cleanup",
-             kHostapdDisableWaitSec);
-    sleep_with_watchdog(kHostapdDisableWaitSec, kick_wd);
+    // SSV6020C safety: a failed/aborted hostapd enable can revert state=DISABLED while leaving
+    // wlan0 IFF_UP with an active AP VIF, which causes 100% STA unicast loss unless downed.
+    if (is_iface_up("wlan0")) {
+        log_warn("wifi", "wlan0 interface still IFF_UP despite hostapd DISABLED; forcing wlan0 down");
+        const char* ifcfg = find_tool("/sbin/ifconfig", "/bin/ifconfig");
+        char* down_argv[] = {
+            const_cast<char*>(ifcfg),
+            const_cast<char*>("wlan0"),
+            const_cast<char*>("down"),
+            nullptr,
+        };
+        run_cmd_timeout(ifcfg, down_argv, 5000, kick_wd);
+        need_driver_wait = true;
+    }
+
+    if (need_driver_wait) {
+        // Wait 3s for ssv6x5x driver to finish ssv6200_sw_scan_complete and ssv6200_stop (Design W5)
+        log_info("wifi", "hostapd/wlan0 confirmed disabled; waiting %us for SSV6020C driver cleanup",
+                 kHostapdDisableWaitSec);
+        sleep_with_watchdog(kHostapdDisableWaitSec, kick_wd);
+    } else {
+        log_info("wifi", "hostapd already DISABLED and wlan0 down");
+    }
     return true;
 }
 
@@ -620,8 +655,9 @@ WifiTickResult WifiManager::tick(uint64_t now_ms, WatchdogFn kick_wd) {
                 enter_offline("hostapd socket lost");
                 return res;
             }
-            if (std::strcmp(hapd_state, "DISABLED") != 0) {
-                log_warn("wifi", "hostapd state drifted to %s (expected DISABLED)", hapd_state);
+            if (std::strcmp(hapd_state, "DISABLED") != 0 || is_iface_up("wlan0")) {
+                log_warn("wifi", "forbidden zone drift: hostapd=%s wlan0_up=%d",
+                         hapd_state, is_iface_up("wlan0") ? 1 : 0);
                 if (recover_forbidden_zone(kick_wd)) {
                     res.forbidden_zone_recovered = true;
                     last_patrol_ms_ = monotonic_ms();
