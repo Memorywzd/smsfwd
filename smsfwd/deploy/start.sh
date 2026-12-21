@@ -7,6 +7,8 @@
 # - NO $((...)) arithmetic expansion; use `expr` strictly.
 # - /tmp is unswappable ramfs (CONFIG_TINY_SHMEM): NEVER append unbounded logs.
 
+trap '' HUP
+
 BASE_DIR="/mnt/userdata/smsfwd"
 BIN="$BASE_DIR/smsfwd"
 CONF="$BASE_DIR/smsfwd.conf"
