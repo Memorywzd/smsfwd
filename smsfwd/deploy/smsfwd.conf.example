@@ -1,0 +1,52 @@
+# smsfwd configuration template
+# Parsing rules:
+# - Only full-line '#' comments are supported (NO inline comments; values may contain '#' and spaces)
+# - Leading/trailing spaces around keys and values are trimmed
+# - webui_password must be 1..31 bytes; wifi_ssid/wifi_psk must not contain '"' or newlines
+
+# Device identity & local GoAhead WebUI auth
+# device_name: unicom or giffgaff
+device_name=unicom
+webui_password=<webui_password>
+
+# Wi-Fi STA (2.4GHz) & pure static IPv4 (no udhcpc)
+wifi_ssid=IoT
+wifi_psk=<wifi_password>
+# static_ip: e.g. 192.168.1.60 (giffgaff), 192.168.1.61 (unicom)
+static_ip=192.168.1.61
+static_netmask=255.255.255.0
+static_gateway=192.168.1.2
+dns_primary=223.5.5.5
+dns_secondary=223.6.6.6
+
+# Telegram Bot API channel
+tg_enabled=1
+tg_host=api.telegram.org
+tg_port=443
+tg_bot_token=<bot_token>
+tg_chat_id=<chat_id>
+
+# QQ Bot (OneBot v11) channel
+qq_enabled=1
+qq_host=<onebot_host>
+qq_port=443
+qq_path=/send_msg
+qq_access_token=<access_token>
+qq_message_type=group
+qq_id=<qq_group_id>
+
+# Pipeline, retry & watchdog parameters
+sms_debounce_sec=5
+sms_debounce_max_sec=20
+sms_fallback_poll_sec=15
+sms_fetch_count=10
+sms_max_content_bytes=2048
+auto_delete_margin=10
+retry_slow_after_sec=1800
+retry_slow_interval_sec=600
+send_min_interval_ms=1500
+http_timeout_sec=15
+watchdog_sec=120
+tls_verify=1
+notify_on_boot=1
+notify_on_recovery=1
