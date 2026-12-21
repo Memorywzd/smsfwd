@@ -497,7 +497,8 @@ Error HttpClient::exchange_tls(int fd, const HttpRequest& req, std::string_view 
         return Error::TlsFailed;
     }
     br_ssl_engine_inject_entropy(&sc_.eng, seed, sizeof(seed));
-    br_ssl_engine_set_buffer(&sc_.eng, tls_iobuf_, sizeof(tls_iobuf_), 1);
+    // Half-duplex HTTP/1.1 (flush full request, then read full response) uses MONO (saves 16.5 KB RAM)
+    br_ssl_engine_set_buffer(&sc_.eng, tls_iobuf_, sizeof(tls_iobuf_), 0);
 
     if (br_ssl_client_reset(&sc_, req.host, 0) == 0) {
         tls_err_out = br_ssl_engine_last_error(&sc_.eng);

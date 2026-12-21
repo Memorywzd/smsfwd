@@ -35,7 +35,7 @@ struct HttpResponseMeta {
 };
 
 // Reusable, zero-heap-allocation HTTP/1.1 + BearSSL TLS 1.2 client.
-// Owns fixed internal buffers (32 KB response, 8 KB request, 33 KB BearSSL bidi I/O)
+// Owns fixed internal buffers (32 KB response, 16.7 KB BearSSL half-duplex I/O)
 // so instances should live as long-lived objects rather than stack locals.
 class HttpClient {
 public:
@@ -57,7 +57,7 @@ private:
     TrustAnchorStore anchors_;
     br_ssl_client_context sc_{};
     br_x509_minimal_context xc_{};
-    unsigned char tls_iobuf_[BR_SSL_BUFSIZE_BIDI];
+    unsigned char tls_iobuf_[BR_SSL_BUFSIZE_MONO];
     char raw_buf_[kHttpRespMaxBytes + 1];
 };
 
