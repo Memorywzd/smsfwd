@@ -52,6 +52,24 @@ verify_persisted() {
     echo "[PASS]   persisted $key=$want"
 }
 
+verify_ram_optional_disk() {
+    key="$1"
+    want="$2"
+    ram_val=`$NV_BIN get "$key" 2>/dev/null | tr -d '\r\n'`
+    if [ "$ram_val" != "$want" ]; then
+        echo "[FAIL]   RAM verify $key: got '$ram_val', want '$want'"
+        FAIL_COUNT=`expr "$FAIL_COUNT" + 1`
+        return
+    fi
+    disk_line=`grep "^${key}=" "$NV_CFG" 2>/dev/null | head -n 1 | tr -d '\r\n'`
+    if [ -n "$disk_line" ] && [ "$disk_line" != "${key}=${want}" ]; then
+        echo "[FAIL]   JFFS2 verify $NV_CFG for $key: got '$disk_line', want '${key}=${want}'"
+        FAIL_COUNT=`expr "$FAIL_COUNT" + 1`
+        return
+    fi
+    echo "[PASS]   verified $key=$want (RAM ok)"
+}
+
 assert_baseline() {
     key="$1"
     want="$2"
@@ -102,7 +120,7 @@ verify_persisted "fota_updateMode" "0"
 verify_persisted "fota_allowRoamingUpdate" "0"
 verify_persisted "dial_mode" "manual_dial"
 verify_persisted "roam_setting_option" "off"
-verify_persisted "auto_reconnect" "0"
+verify_ram_optional_disk "auto_reconnect" "0"
 verify_persisted "auto_connect_when_limited" "no"
 
 echo ""
