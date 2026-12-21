@@ -490,6 +490,11 @@ bool WifiManager::apply_static_ip_and_route(WatchdogFn kick_wd) {
 }
 
 bool WifiManager::start_wpa_and_static_net(WatchdogFn kick_wd) {
+    if (::access("/sys/class/net/wlan0-vxd", F_OK) != 0) {
+        log_error("wifi", "wlan0-vxd interface missing (SSV6020C powered off? verify NV sms_wifi_switch=1)");
+        return false;
+    }
+
     ::mkdir(kWpaCtrlDir, 0700);
     ::unlink(kWpaCtrlSock);
 

@@ -85,8 +85,9 @@ assert_baseline() {
 echo "=== 1. Provisioning Persistent System NV Parameters ==="
 # Disable Wi-Fi sleep timers (check_to_presleep & wlan_reset_sleep_timer)
 set_and_track "Sleep_interval" "-1"
-# Auto-DISABLE hostapd AP broadcast on cold boot (~15s uptime) without killing hostapd
-set_and_track "sms_wifi_switch" "0"
+# Keep SSV6020C Wi-Fi chip powered on cold boot (sms_wifi_switch=0 cuts GPIO85 & removes wlan0-vxd!)
+# smsfwd disables AP broadcast via hostapd control socket while keeping wlan0-vxd alive.
+set_and_track "sms_wifi_switch" "1"
 # Disable Adups FOTA boot check (prevents 300s timer contacting mg.adups.cn / filling /cache)
 set_and_track "pwron_auto_check" "0"
 set_and_track "fota_updateMode" "0"
@@ -114,7 +115,7 @@ fi
 echo ""
 echo "=== 3. Verifying Persisted Values in RAM & $NV_CFG ==="
 verify_persisted "Sleep_interval" "-1"
-verify_persisted "sms_wifi_switch" "0"
+verify_persisted "sms_wifi_switch" "1"
 verify_persisted "pwron_auto_check" "0"
 verify_persisted "fota_updateMode" "0"
 verify_persisted "fota_allowRoamingUpdate" "0"
